@@ -90,23 +90,38 @@ func readBattery() (level int, charging, ok bool) {
 	return level, c == "1", true
 }
 
+// low reports whether to show the big warning: at or below warnAt percent
+// and not on the charger.  A warnAt of zero or less never warns.
+func (b Battery) low(warnAt int) bool {
+	return warnAt > 0 && !b.Charging && b.Level <= warnAt
+}
+
 // batteryLabel is the text next to the battery: "82%", "82% charging",
 // or "82%  about 9 days left".
 func batteryLabel(b Battery) string {
 	s := fmt.Sprintf("%d%%", b.Level)
+	if left := batteryLeft(b); left != "" {
+		s += "  " + left
+	}
+	return s
+}
+
+// batteryLeft says what the battery is doing or how long it will last:
+// "charging", "about 9 days left", "charge now", or "" with no estimate yet.
+func batteryLeft(b Battery) string {
 	switch {
 	case b.Charging:
-		return s + "  charging"
+		return "charging"
 	case b.Left <= 0:
-		return s
+		return ""
 	case b.Left < time.Hour:
-		return s + "  charge now"
+		return "charge now"
 	case b.Left < 36*time.Hour:
 		h := int(math.Round(b.Left.Hours()))
-		return fmt.Sprintf("%s  about %d hour%s left", s, h, plural(h))
+		return fmt.Sprintf("about %d hour%s left", h, plural(h))
 	default:
 		d := int(math.Round(b.Left.Hours() / 24))
-		return fmt.Sprintf("%s  about %d day%s left", s, d, plural(d))
+		return fmt.Sprintf("about %d day%s left", d, plural(d))
 	}
 }
 

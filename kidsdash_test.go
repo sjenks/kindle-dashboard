@@ -294,7 +294,7 @@ func TestPowerDefaults(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !cfg.Power.Sleep || cfg.Power.WifiAlwaysOn || cfg.Power.StayAwakeSeconds != 60 ||
+	if !cfg.Power.Sleep || cfg.Power.WifiAlwaysOn || cfg.Power.StayAwakeSeconds != 60 || cfg.Power.LowBattery != 15 ||
 		cfg.Display.ClockMinutes != 5 || *cfg.Display.Frontlight != 0 || cfg.WeatherMinutes != 60 {
 		t.Errorf("defaults: power %+v, clock %d, light %d, weather %d",
 			cfg.Power, cfg.Display.ClockMinutes, *cfg.Display.Frontlight, cfg.WeatherMinutes)
@@ -339,6 +339,25 @@ func TestBatteryTracker(t *testing.T) {
 	b = newBatteryTracker(path)
 	if got := b.update(hours(9), 80, false); got.Left != 0 {
 		t.Errorf("after a gap: %+v, want no estimate", got)
+	}
+}
+
+func TestBatteryLow(t *testing.T) {
+	cases := []struct {
+		b      Battery
+		warnAt int
+		want   bool
+	}{
+		{Battery{Level: 16}, 15, false},
+		{Battery{Level: 15}, 15, true},
+		{Battery{Level: 3}, 15, true},
+		{Battery{Level: 3, Charging: true}, 15, false}, // plugged in: nothing left to ask for
+		{Battery{Level: 3}, -1, false},                 // switched off
+	}
+	for _, c := range cases {
+		if got := c.b.low(c.warnAt); got != c.want {
+			t.Errorf("%+v.low(%d) = %v, want %v", c.b, c.warnAt, got, c.want)
+		}
 	}
 }
 

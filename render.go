@@ -347,6 +347,9 @@ func render(cfg *Config, sc Scene, w, h int) *image.Gray {
 	c := newCanvas(cfg, w, h)
 	const margin = 44.0
 	inner := c.dw - 2*margin
+	// A battery that is running out takes over the forecast's place: without
+	// a charge there is soon no dashboard at all.
+	low := sc.Battery != nil && sc.Battery.low(cfg.Power.LowBattery)
 
 	if w > h {
 		// Landscape: clock, weather and forecast side by side, events below.
@@ -354,7 +357,11 @@ func render(cfg *Config, sc Scene, w, h int) *image.Gray {
 		c.drawWeek(sc, margin, 196, inner, 84)
 		c.drawClock(sc, margin, 304, 576, 520)
 		c.drawWeather(sc, margin+600, 304, 576, 520)
-		c.drawForecastTall(sc, margin+1200, 304, inner-1200, 520)
+		if low {
+			c.drawLowBattery(sc, margin+1200, 304, inner-1200, 520)
+		} else {
+			c.drawForecastTall(sc, margin+1200, 304, inner-1200, 520)
+		}
 		c.drawEventsWide(sc, margin, 848, inner, 372)
 		c.drawBattery(sc, margin+inner, 1252)
 	} else {
@@ -362,7 +369,11 @@ func render(cfg *Config, sc Scene, w, h int) *image.Gray {
 		c.drawWeek(sc, margin, 318, inner, 96)
 		c.drawClock(sc, margin, 446, 576, 520)
 		c.drawWeather(sc, margin+600, 446, 576, 520)
-		c.drawForecast(sc, margin, 990, inner, 200)
+		if low {
+			c.drawLowBattery(sc, margin, 990, inner, 200)
+		} else {
+			c.drawForecast(sc, margin, 990, inner, 200)
+		}
 		c.drawEvents(sc, margin, 1214, inner, 426)
 		c.drawBattery(sc, margin+inner, 1668)
 	}
@@ -486,6 +497,54 @@ func (c *Canvas) drawBattery(sc Scene, right, base float64) {
 	}
 }
 
+// batteryIcon draws a battery outline in ink on paper, filled as far as it
+// is charged (always with a sliver, so an empty one does not look broken).
+func (c *Canvas) batteryIcon(x, y, w, h float64, level int, ink, paper uint8) {
+	line := h * 0.12
+	c.rrect(x+w, y+h*0.3, h*0.12, h*0.4, h*0.05, ink)
+	c.rrect(x, y, w, h, h*0.2, ink)
+	c.rrect(x+line, y+line, w-2*line, h-2*line, h*0.2-line, paper)
+	pad := line * 1.8
+	fill := (w - 2*pad) * math.Max(8, math.Min(100, float64(level))) / 100
+	c.rrect(x+pad, y+pad, fill, h-2*pad, h*0.06, ink)
+}
+
+// drawLowBattery is the big warning that stands in for the forecast when the
+// battery is nearly empty: white on black, to stand out from everything else.
+// It lays itself out in a row in a wide box and in a stack in a tall one.
+func (c *Canvas) drawLowBattery(sc Scene, x, y, w, h float64) {
+	b := *sc.Battery
+	c.rrect(x, y, w, h, 40, black)
+	level := fmt.Sprintf("%d%%", b.Level)
+	const title, ask = "Battery low", "Please plug me in"
+	left := batteryLeft(b)
+
+	if w < 2*h {
+		const iw, ih = 216.0, 108.0
+		tw := w - 56
+		c.batteryIcon(x+(w-iw)/2-6, y+50, iw, ih, b.Level, white, black)
+		c.text(level, x+w/2, y+270, 104, white, alignCenter)
+		c.text(title, x+w/2, y+352, c.fitSize(title, 70, tw), white, alignCenter)
+		c.text(ask, x+w/2, y+418, c.fitSize(ask, 46, tw), light, alignCenter)
+		if left != "" {
+			c.text(left, x+w/2, y+472, c.fitSize(left, 38, tw), light, alignCenter)
+		}
+		return
+	}
+
+	const iw, ih, pad = 196.0, 100.0, 48.0
+	c.batteryIcon(x+pad, y+(h-ih)/2, iw, ih, b.Level, white, black)
+	c.text(level, x+w-pad, y+h/2+42, 120, white, alignRight)
+	tx := x + pad + iw + 52
+	tw := x + w - pad - c.textWidth(level, 120) - 40 - tx
+	sub := ask
+	if left != "" {
+		sub += ": " + left
+	}
+	c.text(title, tx, y+100, c.fitSize(title, 84, tw), white, alignLeft)
+	c.text(sub, tx, y+158, c.fitSize(sub, 44, tw), light, alignLeft)
+}
+
 // drawWeek shows the seven days of this week with today highlighted.
 func (c *Canvas) drawWeek(sc Scene, x, y, w, h float64) {
 	const gap = 14.0
@@ -536,9 +595,15 @@ func (c *Canvas) drawClock(sc Scene, x, y, w, h float64) {
 	hour, min := sc.Now.Hour()%12, sc.Now.Minute()
 	ha := (float64(hour) + float64(min)/60) * math.Pi / 6
 	ma := float64(min) * math.Pi / 30
-	c.stroke(cx, cy, cx+78*math.Sin(ha), cy-78*math.Cos(ha), 18, black)
-	c.stroke(cx, cy, cx+120*math.Sin(ma), cy-120*math.Cos(ma), 10, dark)
-	c.circle(cx, cy, 15, black)
+	// The little hand is short and stubby, the big hand long and bold and
+	// reaching the minute marks, so a child can tell them apart at a glance.
+	// The big hand has a white edge where it crosses the little one (and no
+	// further, so it hides as little as it can of the number it points at).
+	const littleLen, littleWide, bigLen, bigWide = 70.0, 24.0, 142.0, 16.0
+	c.stroke(cx, cy, cx+littleLen*math.Sin(ha), cy-littleLen*math.Cos(ha), littleWide, black)
+	c.stroke(cx, cy, cx+littleLen*math.Sin(ma), cy-littleLen*math.Cos(ma), bigWide+10, white)
+	c.stroke(cx, cy, cx+bigLen*math.Sin(ma), cy-bigLen*math.Cos(ma), bigWide, black)
+	c.circle(cx, cy, 20, black)
 
 	pic, label := partOfDay(sc.Now)
 	c.pic(pic, x+40, y+h-136, 108)
@@ -707,7 +772,7 @@ func (c *Canvas) drawEventsWide(sc Scene, x, y, w, h float64) {
 	}
 }
 
-// countdown says how far away an event is, the way a small child counts.
+// countdown says how far away an event is, in words a small child knows.
 func countdown(e Event, now time.Time, clock string) string {
 	today := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, now.Location())
 	day := time.Date(e.When.Year(), e.When.Month(), e.When.Day(), 0, 0, 0, 0, now.Location())
@@ -719,7 +784,7 @@ func countdown(e Event, now time.Time, clock string) string {
 	case n == 1:
 		return "Tomorrow"
 	default:
-		return fmt.Sprintf("%d sleeps", n)
+		return fmt.Sprintf("%d days", n)
 	}
 }
 

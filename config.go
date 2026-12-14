@@ -46,6 +46,9 @@ type Config struct {
 		WifiAlwaysOn bool `yaml:"wifi_always_on"`
 		// How long to stay awake after the power button wakes the Kindle.
 		StayAwakeSeconds int `yaml:"stay_awake_seconds"`
+		// Show the big "battery low" warning at or below this percentage;
+		// -1 never shows it.
+		LowBattery int `yaml:"low_battery"`
 	} `yaml:"power"`
 
 	Display struct {
@@ -142,6 +145,9 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.Power.StayAwakeSeconds <= 0 {
 		cfg.Power.StayAwakeSeconds = 60
+	}
+	if cfg.Power.LowBattery == 0 {
+		cfg.Power.LowBattery = 15
 	}
 	return cfg, nil
 }

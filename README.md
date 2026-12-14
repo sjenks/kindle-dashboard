@@ -2,7 +2,7 @@
 
 A picture dashboard for a child, running on a jailbroken Kindle Oasis: the day
 of the week, an analog clock, the season, the weather with what to wear, the
-next few days, and what is coming up ("3 sleeps").
+next few days, and what is coming up ("3 days").
 
 Everything is drawn on the Kindle by one self-contained program. While it is
 showing, the touchscreen is switched off; a secret sequence on the page-turn
@@ -77,6 +77,8 @@ the unlock sequence is always pressed on the same physical buttons.
   light is off. Wi-Fi and the light are put back as they were on unlock. The
   log has a battery line every hour, to see how long a charge lasts.
   `power.sleep: false` keeps the Kindle awake instead (about a day on a charge).
+  At 15% or less (`power.low_battery`) a big "Battery low" warning takes the
+  place of the forecast until the Kindle is plugged in.
 - With `orientation: auto`, the Kindle notices being turned only while it is
   awake. If the picture does not turn by the next redraw, press the power
   button.

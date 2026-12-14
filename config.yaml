@@ -53,6 +53,7 @@ power:
   sleep: true
   wifi_always_on: false     # true: keep Wi-Fi connected (uses much more battery)
   stay_awake_seconds: 60    # after the power button wakes it, for unlocking
+  low_battery: 15           # big "battery low" warning at or below this percent; -1: never
 
 display:
   # auto: follow the Kindle as it is turned (portrait either way up, and
