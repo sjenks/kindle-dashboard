@@ -379,3 +379,159 @@ func TestBatteryLabel(t *testing.T) {
 		}
 	}
 }
+
+// writeConfig makes a config folder with the given files and loads it.
+func writeConfig(t *testing.T, files map[string]string) (*Config, error) {
+	t.Helper()
+	dir := t.TempDir()
+	for name, body := range files {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return loadConfig(filepath.Join(dir, "config.yaml"))
+}
+
+func TestSchoolDays(t *testing.T) {
+	cfg, err := writeConfig(t, map[string]string{
+		"config.yaml": "timezone: UTC\nweek_start: monday\n" +
+			"school: {days: [Mon, tue, Wednesday, thu, fri]}\n" +
+			"calendars: [\"https://example.invalid/school.ics\"]\n",
+		"events.yaml": "events:\n" +
+			"  - {date: 2026-11-17, title: No school}\n" +
+			"  - {date: 2026-11-18, title: Breakfast with Santa}\n",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	// In the calendar: a break from Thursday to the end of the week after.
+	ics := "BEGIN:VCALENDAR\nBEGIN:VEVENT\nUID:break\nDTSTART;VALUE=DATE:20261119\n" +
+		"DTEND;VALUE=DATE:20261128\nSUMMARY:Thanksgiving break\nEND:VEVENT\nEND:VCALENDAR\n"
+	os.WriteFile(cfg.cachePath(icsCacheName(cfg.Calendars[0])), []byte(ics), 0o644)
+
+	week := func(now time.Time) string {
+		off := noSchoolDays(cfg, now)
+		var out []string
+		for i := 0; i < 7; i++ {
+			day := "home"
+			if cfg.schoolDay(weekStart(cfg, now).AddDate(0, 0, i), off) {
+				day = "school"
+			}
+			out = append(out, day)
+		}
+		return strings.Join(out, " ")
+	}
+	// Monday the 16th to Sunday: "No school" on Tuesday, the break from
+	// Thursday, and breakfast is not a break.
+	wed := time.Date(2026, 11, 18, 9, 0, 0, 0, time.UTC)
+	if got, want := week(wed), "school home school home home home home"; got != want {
+		t.Errorf("week of the 16th: %s, want %s", got, want)
+	}
+	// The week after, the break started before the week did.
+	if got, want := week(wed.AddDate(0, 0, 7)), "home home home home home home home"; got != want {
+		t.Errorf("week of the 23rd: %s, want %s", got, want)
+	}
+	if got, want := week(wed.AddDate(0, 0, 14)), "school school school school school home home"; got != want {
+		t.Errorf("week of the 30th: %s, want %s", got, want)
+	}
+	if got := pictureFor(Event{Title: "No School"}, cfg); got != "house" {
+		t.Errorf("picture for a day off: %q, want house", got)
+	}
+
+	if _, err := writeConfig(t, map[string]string{"config.yaml": "school: {days: [monday, funday]}\n"}); err == nil {
+		t.Error("a day that does not exist should be refused")
+	}
+
+	// The school's own closures: single days and a range.
+	cfg, err = writeConfig(t, map[string]string{"config.yaml": "timezone: UTC\nweek_start: monday\n" +
+		"school:\n  days: [mon, tue, wed, thu, fri]\n  closed:\n    - 2027-05-31   # Memorial Day\n    - 2027-06-02..2027-06-03\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, want := week(time.Date(2027, 6, 1, 9, 0, 0, 0, time.UTC)), "home school home home school home home"; got != want {
+		t.Errorf("week of the closures: %s, want %s", got, want)
+	}
+	for _, bad := range []string{"May 31", "2027-06-03..2027-06-02", "2027-13-01"} {
+		if _, err := writeConfig(t, map[string]string{"config.yaml": "school: {days: [mon], closed: [\"" + bad + "\"]}\n"}); err == nil {
+			t.Errorf("closed: %q should be refused", bad)
+		}
+	}
+	// Without school days nothing is a school day, and nothing is looked up.
+	cfg, err = writeConfig(t, map[string]string{"config.yaml": "timezone: UTC\n"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.schoolOn() || cfg.schoolDay(wed, nil) || noSchoolDays(cfg, wed) != nil {
+		t.Error("school days should be off unless configured")
+	}
+}
+
+func TestRoutine(t *testing.T) {
+	cfg, err := writeConfig(t, map[string]string{"config.yaml": `routine:
+  - {time: "12:00", title: Lunch}
+  - {time: "7:00", title: Wake up}
+  - {time: "08:30", title: School, on: school}
+  - {time: "09:00", title: Play, on: Home}
+`})
+	if err != nil {
+		t.Fatal(err)
+	}
+	at := func(hour, min int) time.Time { return time.Date(2026, 11, 18, hour, min, 0, 0, time.UTC) }
+	cases := []struct {
+		now    time.Time
+		school bool
+		want   string
+		cur    int
+	}{
+		{at(6, 0), true, "Wake up, School, Lunch", -1},
+		{at(7, 0), true, "Wake up, School, Lunch", 0},
+		{at(10, 0), true, "Wake up, School, Lunch", 1},
+		{at(8, 45), false, "Wake up, Play, Lunch", 0},
+		{at(23, 0), false, "Wake up, Play, Lunch", 2},
+	}
+	for _, c := range cases {
+		steps, cur := cfg.routineFor(c.now, c.school)
+		var titles []string
+		for _, s := range steps {
+			titles = append(titles, s.Title)
+		}
+		if got := strings.Join(titles, ", "); got != c.want || cur != c.cur {
+			t.Errorf("at %s, school %v: %s, step %d; want %s, step %d",
+				c.now.Format("15:04"), c.school, got, cur, c.want, c.cur)
+		}
+	}
+
+	for _, bad := range []string{`routine: [{time: noon, title: Lunch}]`, `routine: [{time: "12:00", title: Lunch, on: weekends}]`} {
+		if _, err := writeConfig(t, map[string]string{"config.yaml": bad}); err == nil {
+			t.Errorf("%s: should be refused", bad)
+		}
+	}
+}
+
+func TestStaleNote(t *testing.T) {
+	cfg := &Config{WeatherMinutes: 60, CalendarMinutes: 60}
+	now := time.Date(2026, 11, 18, 12, 0, 0, 0, time.UTC)
+	ago := func(h float64) time.Time { return now.Add(-time.Duration(h * float64(time.Hour))) }
+	var never time.Time
+	cases := []struct {
+		weatherAt, calendarAt time.Time
+		failed                bool
+		want                  string
+	}{
+		{ago(2), ago(1), false, ""},
+		{ago(2.9), ago(2.9), true, ""}, // a couple of misses are not worth a mention
+		{ago(5), ago(0), false, "Weather not updated for 5 hours"},
+		{ago(5.2), ago(5.6), true, "Weather and calendars not updated for 5 hours"},
+		{ago(4), ago(72), true, "Weather not updated for 4 hours, calendars for 3 days"},
+		{ago(1), ago(80), true, "Calendars not updated for 3 days"},
+		{never, never, false, ""}, // just started: nothing has been tried yet
+		{never, never, true, "Calendars not loaded"},
+		{ago(9), never, true, "Weather not updated for 9 hours, calendars not loaded"},
+	}
+	for _, c := range cases {
+		if got := staleNote(cfg, now, c.weatherAt, c.calendarAt, c.failed); got != c.want {
+			t.Errorf("weather %v, calendars %v, failed %v: %q, want %q",
+				now.Sub(c.weatherAt), now.Sub(c.calendarAt), c.failed, got, c.want)
+		}
+	}
+}

@@ -34,6 +34,52 @@ keywords: {}
 #  nana: grandma
 #  rex: dog
 
+# School days.  "School day" or "Home day" shows next to the season, and each
+# school day in the week strip gets a little school.  An event (from the
+# calendars or events.yaml) with one of the off_words in its title, such as
+# "No school" or a week-long "Spring break", makes those days home days.
+# To switch all this off:  days: []
+school:
+  days: [mon, tue, wed, thu, fri]
+  off_words: [no school, school closed, break, half term, inset day]
+  # Days the school is closed, from its own calendar.  These are home days,
+  # without showing up under "coming up".  One day each, or a range such as
+  # 2027-04-12..2027-04-16
+  closed:
+    - 2027-01-01   # New Year's Day
+    - 2027-01-18   # Martin Luther King Jr. Day
+    - 2027-02-15   # Presidents' Day
+    - 2027-03-26   # staff training
+    - 2027-04-30   # parent-teacher conferences
+    - 2027-05-31   # Memorial Day
+    - 2027-06-18   # Juneteenth (observed)
+    - 2027-07-05   # Independence Day (observed)
+    - 2027-09-06   # Labor Day
+    - 2027-09-24   # staff training
+    - 2027-10-11   # Columbus Day
+    - 2027-11-11   # Veterans Day
+    - 2027-11-25   # Thanksgiving
+    - 2027-11-26   # day after Thanksgiving
+    - 2027-12-24   # Christmas Day (observed)
+
+# The day in pictures: what is happening now, what is done and what is next.
+# It takes the place of the forecast; to get the forecast back:  routine: []
+#   time:    when the step starts, "HH:MM" (24-hour)
+#   picture: a built-in name (see assets\manifest.txt) or a file you put in
+#            the pictures folder
+#   on:      optional.  school: on school days only.  home: on home days only.
+routine:
+  - {time: "07:00", title: Wake up,     picture: morning}
+  - {time: "07:30", title: Get dressed, picture: tshirt}
+  - {time: "08:30", title: School,      picture: school,     on: school}
+  - {time: "09:00", title: Play,        picture: teddy,      on: home}
+  - {time: "12:00", title: Lunch,       picture: picnic}
+  - {time: "15:30", title: Play,        picture: playground, on: school}
+  - {time: "17:30", title: Dinner,      picture: pizza}
+  - {time: "18:30", title: Bath,        picture: bath}
+  - {time: "19:00", title: Story,       picture: books}
+  - {time: "19:30", title: Bed,         picture: night}
+
 # The child lock.  While the dashboard is showing, the touchscreen is switched
 # off.  To get back to the normal Kindle, pause for two seconds, then press this
 # sequence on the page-turn buttons within timeout_seconds.  While the Kindle

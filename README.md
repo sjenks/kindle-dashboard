@@ -1,8 +1,9 @@
 # Kids Dashboard for Kindle Oasis
 
 A picture dashboard for a child, running on a jailbroken Kindle Oasis: the day
-of the week, an analog clock, the season, the weather with what to wear, the
-next few days, and what is coming up ("3 days").
+of the week, whether it is a school day, an analog clock, the season, the
+weather with what to wear, the day's routine or the next few days' weather,
+and what is coming up ("3 days").
 
 Everything is drawn on the Kindle by one self-contained program. While it is
 showing, the touchscreen is switched off; a secret sequence on the page-turn
@@ -54,6 +55,24 @@ buttons returns to the normal Kindle.
   Kindle, which comes back as a normal Kindle. The lock cannot outlive the
   dashboard process.
 
+## School days and the routine
+
+Both are set in `config.yaml`, and both are optional.
+
+- `school.days` lists the weekdays with school. The dashboard then shows
+  "School day" or "Home day" next to the season, and a little school on each
+  school day of the week. A day with an event whose title has one of
+  `school.off_words` in it ("No school", or a "Spring break" that lasts all
+  week) is a home day; such events come from the calendars or `events.yaml`.
+  The school's own closures (public holidays, staff training) go in
+  `school.closed` as dates or ranges, and are home days without showing up
+  under "coming up".
+- `routine` is the day in pictures: each step has a `time`, a `title` and a
+  `picture`, and `on: school` or `on: home` keeps a step to those days. The
+  step under way stands out, the ones before it are ticked off, and the next
+  ones follow. The routine takes the place of the forecast; `routine: []`
+  brings the forecast back.
+
 ## Portrait or landscape
 
 `display.orientation` in `config.yaml` is `auto`, `portrait`, `landscape` or
@@ -78,7 +97,9 @@ the unlock sequence is always pressed on the same physical buttons.
   log has a battery line every hour, to see how long a charge lasts.
   `power.sleep: false` keeps the Kindle awake instead (about a day on a charge).
   At 15% or less (`power.low_battery`) a big "Battery low" warning takes the
-  place of the forecast until the Kindle is plugged in.
+  place of the forecast (or the routine) until the Kindle is plugged in.
+- If the weather or the calendars have not refreshed for three hours or more
+  (the Wi-Fi is down, say), a small note at the bottom left says for how long.
 - With `orientation: auto`, the Kindle notices being turned only while it is
   awake. If the picture does not turn by the next redraw, press the power
   button.

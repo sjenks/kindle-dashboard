@@ -49,10 +49,12 @@ const (
 
 // Scene is everything one screen shows.
 type Scene struct {
-	Now     time.Time
-	Weather *Weather
-	Events  []Event
-	Battery *Battery // nil off the Kindle
+	Now      time.Time
+	Weather  *Weather
+	Events   []Event
+	NoSchool map[string]bool // this week's days off school, by dayKey
+	Battery  *Battery        // nil off the Kindle
+	Stale    string          // "Weather not updated for 5 hours"; "" when all is well
 }
 
 type Canvas struct {
@@ -350,6 +352,8 @@ func render(cfg *Config, sc Scene, w, h int) *image.Gray {
 	// A battery that is running out takes over the forecast's place: without
 	// a charge there is soon no dashboard at all.
 	low := sc.Battery != nil && sc.Battery.low(cfg.Power.LowBattery)
+	// With a routine in the config, the day in pictures goes there instead.
+	steps, cur := cfg.routineFor(sc.Now, cfg.schoolDay(sc.Now, sc.NoSchool))
 
 	if w > h {
 		// Landscape: clock, weather and forecast side by side, events below.
@@ -357,24 +361,32 @@ func render(cfg *Config, sc Scene, w, h int) *image.Gray {
 		c.drawWeek(sc, margin, 196, inner, 84)
 		c.drawClock(sc, margin, 304, 576, 520)
 		c.drawWeather(sc, margin+600, 304, 576, 520)
-		if low {
+		switch {
+		case low:
 			c.drawLowBattery(sc, margin+1200, 304, inner-1200, 520)
-		} else {
+		case len(steps) > 0:
+			c.drawRoutineTall(steps, cur, margin+1200, 304, inner-1200, 520)
+		default:
 			c.drawForecastTall(sc, margin+1200, 304, inner-1200, 520)
 		}
 		c.drawEventsWide(sc, margin, 848, inner, 372)
+		c.drawStale(sc, margin, 1252)
 		c.drawBattery(sc, margin+inner, 1252)
 	} else {
 		c.drawHeader(sc, margin, inner)
 		c.drawWeek(sc, margin, 318, inner, 96)
 		c.drawClock(sc, margin, 446, 576, 520)
 		c.drawWeather(sc, margin+600, 446, 576, 520)
-		if low {
+		switch {
+		case low:
 			c.drawLowBattery(sc, margin, 990, inner, 200)
-		} else {
+		case len(steps) > 0:
+			c.drawRoutine(steps, cur, margin, 990, inner, 200)
+		default:
 			c.drawForecast(sc, margin, 990, inner, 200)
 		}
 		c.drawEvents(sc, margin, 1214, inner, 426)
+		c.drawStale(sc, margin, 1668)
 		c.drawBattery(sc, margin+inner, 1668)
 	}
 	return toGray(c.img)
@@ -448,14 +460,32 @@ func partOfDay(t time.Time) (pic, label string) {
 	return "night", "Night time"
 }
 
+// schoolLook is the picture and words for a day at school or at home.
+func schoolLook(school bool) (pic, label string) {
+	if school {
+		return "school", "School day"
+	}
+	return "house", "Home day"
+}
+
 func (c *Canvas) drawHeader(sc Scene, x, w float64) {
 	const seasonSize = 200.0
+	room := w - seasonSize - 30
+	sx := x + w - seasonSize
+	if c.cfg.schoolOn() {
+		// School or home today, beside the season.
+		const gap = 44.0
+		pic, label := schoolLook(c.cfg.schoolDay(sc.Now, sc.NoSchool))
+		bx := sx - gap - seasonSize
+		c.pic(pic, bx, 20, seasonSize)
+		c.text(label, bx+seasonSize/2, 268, 50, dark, alignCenter)
+		room -= gap + seasonSize
+	}
 	day := sc.Now.Weekday().String()
-	c.text(day, x, 172, c.fitSize(day, 176, w-seasonSize-30), black, alignLeft)
+	c.text(day, x, 172, c.fitSize(day, 176, room), black, alignLeft)
 	c.text(sc.Now.Format("January 2"), x+4, 268, 78, dark, alignLeft)
 
 	pic, label := seasonOf(sc.Now, c.cfg.Location.Latitude)
-	sx := x + w - seasonSize
 	c.pic(pic, sx, 20, seasonSize)
 	c.text(label, sx+seasonSize/2, 268, 50, dark, alignCenter)
 }
@@ -469,9 +499,122 @@ func (c *Canvas) drawHeaderWide(sc Scene, x, w float64) {
 	c.text(sc.Now.Format("January 2"), x+c.textWidth(day, size)+36, base, 72, dark, alignLeft)
 
 	pic, label := seasonOf(sc.Now, c.cfg.Location.Latitude)
+	if c.cfg.schoolOn() {
+		// Two pictures do not fit with their words beside them: put the
+		// words underneath, and school or home left of the season.
+		const size, cell, labelBase = 122.0, 190.0, 164.0
+		spic, slabel := schoolLook(c.cfg.schoolDay(sc.Now, sc.NoSchool))
+		for i, b := range [][2]string{{pic, label}, {spic, slabel}} {
+			cx := x + w - cell/2 - float64(i)*(cell+16)
+			c.pic(b[0], cx-size/2, 4, size)
+			c.text(b[1], cx, labelBase, 36, dark, alignCenter)
+		}
+		return
+	}
 	sx := x + w - seasonSize
 	c.pic(pic, sx, 14, seasonSize)
 	c.text(label, sx-14, base, 50, dark, alignRight)
+}
+
+// drawStale is a note for the grown-ups along the bottom edge, starting at
+// left: the weather or the calendars have not refreshed for a while.
+func (c *Canvas) drawStale(sc Scene, left, base float64) {
+	if sc.Stale == "" {
+		return
+	}
+	const size, r = 28.0, 14.0
+	c.circle(left+r, base-10, r, dark)
+	c.text("!", left+r, base, size, white, alignCenter)
+	c.text(sc.Stale, left+2*r+12, base, size, dark, alignLeft)
+}
+
+// routinePicture chooses the picture for a step of the routine.
+func routinePicture(s RoutineStep, cfg *Config) string {
+	return pictureFor(Event{Title: s.Title, Picture: s.Picture}, cfg)
+}
+
+func routineClock(s RoutineStep, clock string) string {
+	return formatClock(time.Date(2000, 1, 1, s.at/60, s.at%60, 0, 0, time.UTC), clock)
+}
+
+// tick draws a "done" mark: a dark disc with a white check.
+func (c *Canvas) tick(cx, cy, r float64) {
+	c.circle(cx, cy, r, dark)
+	w := r * 0.26
+	c.stroke(cx-r*0.46, cy+r*0.04, cx-r*0.12, cy+r*0.38, w, white)
+	c.stroke(cx-r*0.12, cy+r*0.38, cx+r*0.48, cy-r*0.34, w, white)
+}
+
+// drawRoutine is the day in pictures, in a row: the step under way stands
+// out, the ones before it are ticked off, and what comes next follows.
+func (c *Canvas) drawRoutine(steps []RoutineStep, cur int, x, y, w, h float64) {
+	const cells, gap, radius = 5, 24.0, 40.0
+	show := min(cells, len(steps))
+	// Keep one finished step in view, so there is always a tick to be proud of.
+	start := max(0, min(cur-1, len(steps)-show))
+	cw := (w - gap*(cells-1)) / cells
+	total := float64(show)*cw + float64(show-1)*gap
+	for k := 0; k < show; k++ {
+		i := start + k
+		s := steps[i]
+		cx := x + (w-total)/2 + float64(k)*(cw+gap)
+		ink := uint8(black)
+		switch {
+		case i < cur:
+			ink = mid
+			c.rrect(cx, y, cw, h, radius, light)
+			c.rrect(cx+6, y+6, cw-12, h-12, radius-6, white)
+		case i == cur:
+			c.panel(cx, y, cw, h, 12)
+		default:
+			c.panel(cx, y, cw, h, 6)
+		}
+
+		const picSize = 98.0
+		c.pic(routinePicture(s, c.cfg), cx+(cw-picSize)/2, y+16, picSize)
+		size := c.fitSize(s.Title, 36, cw-52)
+		if i == cur {
+			// Now: the name in white on black, like today in the week above.
+			pw := c.textWidth(s.Title, size) + 36
+			c.rrect(cx+(cw-pw)/2, y+119, pw, 42, 21, black)
+			ink = white
+		}
+		c.text(s.Title, cx+cw/2, y+151, size, ink, alignCenter)
+		c.text(routineClock(s, c.cfg.Clock), cx+cw/2, y+183, 24, mid, alignCenter)
+		if i < cur {
+			c.tick(cx+cw-38, y+38, 20)
+		}
+	}
+}
+
+// drawRoutineTall is the landscape routine: what is happening now, large,
+// and what comes next underneath.
+func (c *Canvas) drawRoutineTall(steps []RoutineStep, cur int, x, y, w, h float64) {
+	c.panel(x, y, w, h, 6)
+	big, bigLabel, nextLabel := cur, "Now", "Next"
+	if cur < 0 {
+		// Before the day's first step: nothing is under way yet.
+		big, bigLabel, nextLabel = 0, "Next", "Then"
+	}
+
+	const chipW, chipH, picSize = 132.0, 50.0, 196.0
+	s := steps[big]
+	c.rrect(x+(w-chipW)/2, y+26, chipW, chipH, chipH/2, black)
+	c.text(bigLabel, x+w/2, y+63, 38, white, alignCenter)
+	c.pic(routinePicture(s, c.cfg), x+(w-picSize)/2, y+84, picSize)
+	c.text(s.Title, x+w/2, y+330, c.fitSize(s.Title, 52, w-48), black, alignCenter)
+
+	if big+1 >= len(steps) {
+		return
+	}
+	s = steps[big+1]
+	c.rrect(x+30, y+356, w-60, 4, 2, light)
+	const smallPic = 116.0
+	c.pic(routinePicture(s, c.cfg), x+24, y+382, smallPic)
+	tx := x + 24 + smallPic + 16
+	c.text(nextLabel, tx, y+412, 30, mid, alignLeft)
+	c.text(s.Title, tx, y+456, c.fitSize(s.Title, 42, x+w-24-tx), black, alignLeft)
+	c.text(routineClock(s, c.cfg.Clock), tx, y+492, 28, mid, alignLeft)
 }
 
 // drawBattery is a small line for the grown-ups along the bottom edge,
@@ -569,6 +712,19 @@ func (c *Canvas) drawWeek(sc Scene, x, y, w, h float64) {
 			c.rrect(px, y, pw, h, h/2, black)
 			c.rrect(px+5, y+5, pw-10, h-10, h/2-5, white)
 			c.text(name, px+pw/2, y+base, 50, black, alignCenter)
+		}
+		// A little school on the corner of each school day.
+		date := weekStart(c.cfg, sc.Now).AddDate(0, 0, i)
+		if c.cfg.schoolOn() && c.cfg.schoolDay(date, sc.NoSchool) {
+			const r, picSize = 29.0, 44.0
+			bx, by := px+pw-r+4, y+2
+			ring := uint8(black)
+			if i < today {
+				ring = mid
+			}
+			c.circle(bx, by, r, ring)
+			c.circle(bx, by, r-4, white)
+			c.pic("school", bx-picSize/2, by-picSize/2, picSize)
 		}
 	}
 }

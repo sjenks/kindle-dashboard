@@ -49,7 +49,8 @@ func main() {
 		if !*offline {
 			app.fetch(time.Time{}, true)
 		}
-		app.events = loadEvents(cfg, now)
+		app.calendarAt = calendarsFetchedAt(cfg)
+		app.reloadEvents(now)
 		if *batteryFlag >= 0 {
 			app.battery = &Battery{Level: *batteryFlag, Left: time.Duration(*batteryDays * 24 * float64(time.Hour))}
 		}
@@ -86,10 +87,15 @@ type App struct {
 	cfg  *Config
 	disp *Display
 
-	mu      sync.Mutex
-	weather *Weather
-	events  []Event
-	battery *Battery
+	mu       sync.Mutex
+	weather  *Weather
+	events   []Event
+	noSchool map[string]bool // this week's days off school, by dayKey
+	battery  *Battery
+	// When every calendar was last fetched (zero: never), and whether the
+	// latest attempt failed.
+	calendarAt     time.Time
+	calendarFailed bool
 
 	weatherSrc, calendarSrc source
 }
@@ -128,7 +134,59 @@ func (s *source) done(now time.Time, ok bool) {
 func (a *App) scene(now time.Time) Scene {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	return Scene{Now: now, Weather: a.weather, Events: a.events, Battery: a.battery}
+	sc := Scene{Now: now, Weather: a.weather, Events: a.events, NoSchool: a.noSchool, Battery: a.battery}
+	var weatherAt time.Time
+	if a.weather != nil {
+		weatherAt = a.weather.FetchedAt
+	}
+	if len(a.cfg.Calendars) > 0 {
+		sc.Stale = staleNote(a.cfg, now, weatherAt, a.calendarAt, a.calendarFailed)
+	} else {
+		sc.Stale = staleNote(a.cfg, now, weatherAt, now, false)
+	}
+	return sc
+}
+
+// staleAfter is how old data may get before the screen says so: three
+// missed fetches, and never less than three hours.
+func staleAfter(minutes int) time.Duration {
+	return max(3*time.Duration(minutes)*time.Minute, 3*time.Hour)
+}
+
+// staleNote is a line for the grown-ups when the weather or the calendars
+// have not refreshed for a while (the Wi-Fi is down, say); "" when all is
+// well.  A zero weatherAt means no weather yet, which its own panel says.
+func staleNote(cfg *Config, now, weatherAt, calendarAt time.Time, calendarFailed bool) string {
+	age := func(at time.Time) string {
+		h := int(now.Sub(at).Hours())
+		if h < 48 {
+			return fmt.Sprintf("%d hours", h)
+		}
+		return fmt.Sprintf("%d days", h/24)
+	}
+	var weather, calendars string
+	if !weatherAt.IsZero() && now.Sub(weatherAt) >= staleAfter(cfg.WeatherMinutes) {
+		weather = age(weatherAt)
+	}
+	if !calendarAt.IsZero() && now.Sub(calendarAt) >= staleAfter(cfg.CalendarMinutes) {
+		calendars = age(calendarAt)
+	}
+	never := calendarAt.IsZero() && calendarFailed
+	switch {
+	case weather != "" && never:
+		return "Weather not updated for " + weather + ", calendars not loaded"
+	case never:
+		return "Calendars not loaded"
+	case weather != "" && weather == calendars:
+		return "Weather and calendars not updated for " + weather
+	case weather != "" && calendars != "":
+		return "Weather not updated for " + weather + ", calendars for " + calendars
+	case weather != "":
+		return "Weather not updated for " + weather
+	case calendars != "":
+		return "Calendars not updated for " + calendars
+	}
+	return ""
 }
 
 // fetchDue reports whether weather or calendars are due to be fetched.
@@ -162,6 +220,11 @@ func (a *App) fetch(now time.Time, online bool) bool {
 	if len(a.cfg.Calendars) > 0 && a.calendarSrc.due(now, a.cfg.CalendarMinutes) {
 		ok := online && fetchCalendars(a.cfg)
 		a.calendarSrc.done(now, ok)
+		a.mu.Lock()
+		if a.calendarFailed = !ok; ok {
+			a.calendarAt = time.Now()
+		}
+		a.mu.Unlock()
 		changed = changed || online
 	}
 	return changed
@@ -169,8 +232,9 @@ func (a *App) fetch(now time.Time, online bool) bool {
 
 func (a *App) reloadEvents(now time.Time) {
 	events := loadEvents(a.cfg, now)
+	noSchool := noSchoolDays(a.cfg, now)
 	a.mu.Lock()
-	a.events = events
+	a.events, a.noSchool = events, noSchool
 	a.mu.Unlock()
 }
 
@@ -205,6 +269,7 @@ func (a *App) run(keys <-chan uint16, orient <-chan int, startOrient string) {
 	setFrontlight(*cfg.Display.Frontlight)
 
 	a.weather = loadCachedWeather(cfg)
+	a.calendarAt = calendarsFetchedAt(cfg)
 	a.reloadEvents(now())
 	eventsLoaded := now()
 

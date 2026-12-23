@@ -14,6 +14,7 @@ import (
 
 type Event struct {
 	When    time.Time // start; midnight for all-day events
+	Until   time.Time // end, for calendar events that have one (a week's break)
 	AllDay  bool
 	Title   string
 	Picture string // picture name; empty means "pick one from the title"
@@ -72,6 +73,10 @@ func pictureFor(e Event, cfg *Config) string {
 		if hasWord(title, strings.ToLower(word)) {
 			return pic
 		}
+	}
+	// "No school" is a day at home, not a picture of the school.
+	if isDayOff(title, cfg.School.OffWords) {
+		return "house"
 	}
 	for _, k := range keywordPictures {
 		if hasWord(title, k.word) {
@@ -176,6 +181,22 @@ func fetchCalendars(cfg *Config) bool {
 	return ok
 }
 
+// calendarsFetchedAt is when the cached calendar feeds were last fetched,
+// going by the oldest of them; zero if one has never been fetched.
+func calendarsFetchedAt(cfg *Config) time.Time {
+	var oldest time.Time
+	for _, url := range cfg.Calendars {
+		info, err := os.Stat(cfg.cachePath(icsCacheName(url)))
+		if err != nil {
+			return time.Time{}
+		}
+		if oldest.IsZero() || info.ModTime().Before(oldest) {
+			oldest = info.ModTime()
+		}
+	}
+	return oldest
+}
+
 func scrubURL(err error, url string) string {
 	return strings.ReplaceAll(err.Error(), url, "<calendar url>")
 }
@@ -184,8 +205,68 @@ func scrubURL(err error, url string) string {
 // what is coming up from today onwards, soonest first.
 func loadEvents(cfg *Config, now time.Time) []Event {
 	from := time.Date(now.Year(), now.Month(), now.Day(), 0, 0, 0, 0, cfg.loc)
-	to := from.AddDate(0, 0, cfg.DaysAhead+1)
+	return loadEventsBetween(cfg, from, from.AddDate(0, 0, cfg.DaysAhead+1))
+}
 
+// weekStart is midnight on the first day of the week now is in.
+func weekStart(cfg *Config, now time.Time) time.Time {
+	first := time.Sunday
+	if cfg.WeekStart == "monday" {
+		first = time.Monday
+	}
+	back := (int(now.Weekday()) - int(first) + 7) % 7
+	return time.Date(now.Year(), now.Month(), now.Day()-back, 0, 0, 0, 0, cfg.loc)
+}
+
+// noSchoolDays finds this week's days off school: the days (as dayKey) with
+// an event whose title has one of the school.off_words, such as "No school"
+// or a "Spring break" lasting all week.
+func noSchoolDays(cfg *Config, now time.Time) map[string]bool {
+	if !cfg.schoolOn() {
+		return nil
+	}
+	start := weekStart(cfg, now)
+	end := start.AddDate(0, 0, 7)
+	off := map[string]bool{}
+	for _, e := range loadEventsBetween(cfg, start, end) {
+		if !isDayOff(e.Title, cfg.School.OffWords) {
+			continue
+		}
+		off[dayKey(e.When)] = true
+		for d := e.When.AddDate(0, 0, 1); d.Before(e.Until) && d.Before(end); d = d.AddDate(0, 0, 1) {
+			off[dayKey(d)] = true
+		}
+	}
+	return off
+}
+
+// isDayOff reports whether an event title has one of words in it, as whole
+// words: "break" matches "Spring break" but not "Breakfast with Santa".
+func isDayOff(title string, words []string) bool {
+	title = strings.ToLower(title)
+	for _, w := range words {
+		w = strings.ToLower(strings.TrimSpace(w))
+		if w == "" {
+			continue
+		}
+		for i := 0; i+len(w) <= len(title); i++ {
+			j := strings.Index(title[i:], w)
+			if j < 0 {
+				break
+			}
+			i += j
+			end := i + len(w)
+			if (i == 0 || !isLetter(title[i-1])) && (end == len(title) || !isLetter(title[end])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// loadEventsBetween merges events.yaml with the cached calendar feeds and
+// returns what happens from from to to, soonest first.
+func loadEventsBetween(cfg *Config, from, to time.Time) []Event {
 	events, err := loadLocalEvents(cfg, from, to)
 	if err != nil {
 		log.Printf("events: %v", err)

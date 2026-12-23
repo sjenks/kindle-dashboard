@@ -118,7 +118,14 @@ func parseICS(data []byte, loc *time.Location, from, to time.Time) []Event {
 			e.allDay = true
 		}
 		for _, s := range starts {
-			out = append(out, Event{When: s, AllDay: e.allDay, Title: e.summary})
+			ev := Event{When: s, AllDay: e.allDay, Title: e.summary}
+			if e.end.After(e.start) {
+				// Repeats last as long as the first one; one under way ends when it ends.
+				if ev.Until = s.Add(e.end.Sub(e.start)); e.rrule == nil || e.override {
+					ev.Until = e.end
+				}
+			}
+			out = append(out, ev)
 		}
 	}
 	return out

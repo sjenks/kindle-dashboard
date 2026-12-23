@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
@@ -31,6 +32,20 @@ type Config struct {
 
 	WeatherMinutes  int `yaml:"weather_minutes"`
 	CalendarMinutes int `yaml:"calendar_minutes"`
+
+	School struct {
+		// The weekdays with school (mon, tue...).  Empty: do not show
+		// "School day" / "Home day" at all.
+		Days []string `yaml:"days"`
+		// An event with one of these in its title means no school that day.
+		OffWords []string `yaml:"off_words"`
+		// Days the school is closed, from its own calendar: "2027-05-31", or
+		// a range, "2027-04-12..2027-04-16".
+		Closed []string `yaml:"closed"`
+	} `yaml:"school"`
+
+	// The day's routine, in pictures.  Empty: show the forecast instead.
+	Routine []RoutineStep `yaml:"routine"`
 
 	Lock struct {
 		Enabled         bool     `yaml:"enabled"`
@@ -67,6 +82,109 @@ type Config struct {
 
 	dir string         // directory holding the config file; other paths are relative to it
 	loc *time.Location // resolved Timezone
+
+	schoolDays [7]bool         // School.Days, indexed by time.Weekday
+	closedDays map[string]bool // School.Closed, by dayKey
+}
+
+// RoutineStep is one thing that happens every day, such as breakfast.
+type RoutineStep struct {
+	Time    string `yaml:"time"`    // when it starts, HH:MM (24-hour)
+	Title   string `yaml:"title"`   //
+	Picture string `yaml:"picture"` // empty: pick one from the title
+	On      string `yaml:"on"`      // "school" or "home" days only; empty: every day
+
+	at int // Time in minutes after midnight
+}
+
+var weekdayNames = map[string]time.Weekday{
+	"sun": time.Sunday, "mon": time.Monday, "tue": time.Tuesday, "wed": time.Wednesday,
+	"thu": time.Thursday, "fri": time.Friday, "sat": time.Saturday,
+}
+
+// Titles that mean "no school" unless the config lists its own.  Matched as
+// whole words, so "break" does not catch "breakfast".
+var defaultOffWords = []string{"no school", "school closed", "break", "half term", "inset day"}
+
+// loadSchedule checks the school days and the routine.
+func (cfg *Config) loadSchedule() error {
+	for _, d := range cfg.School.Days {
+		name := strings.ToLower(strings.TrimSpace(d))
+		if len(name) > 3 {
+			name = name[:3]
+		}
+		day, ok := weekdayNames[name]
+		if !ok {
+			return fmt.Errorf("school.days: %q is not a day of the week (want mon, tue, ...)", d)
+		}
+		cfg.schoolDays[day] = true
+	}
+	if len(cfg.School.OffWords) == 0 {
+		cfg.School.OffWords = defaultOffWords
+	}
+	cfg.closedDays = map[string]bool{}
+	for _, entry := range cfg.School.Closed {
+		first, last, isRange := strings.Cut(entry, "..")
+		from, err := time.Parse("2006-01-02", strings.TrimSpace(first))
+		to := from
+		if err == nil && isRange {
+			to, err = time.Parse("2006-01-02", strings.TrimSpace(last))
+		}
+		if err != nil || to.Before(from) || to.Sub(from) > 366*24*time.Hour {
+			return fmt.Errorf("school.closed: %q should be a date like 2027-05-31, or a range like 2027-04-12..2027-04-16", entry)
+		}
+		for d := from; !d.After(to); d = d.AddDate(0, 0, 1) {
+			cfg.closedDays[dayKey(d)] = true
+		}
+	}
+
+	for i := range cfg.Routine {
+		s := &cfg.Routine[i]
+		t, err := time.Parse("15:04", strings.TrimSpace(s.Time))
+		if err != nil {
+			if t, err = time.Parse("3:04", strings.TrimSpace(s.Time)); err != nil {
+				return fmt.Errorf("routine: %q: time %q should look like 07:30", s.Title, s.Time)
+			}
+		}
+		s.at = t.Hour()*60 + t.Minute()
+		if s.On = strings.ToLower(strings.TrimSpace(s.On)); s.On != "" && s.On != "school" && s.On != "home" {
+			return fmt.Errorf("routine: %q: on: %q should be school or home (or left out)", s.Title, s.On)
+		}
+	}
+	sort.SliceStable(cfg.Routine, func(i, j int) bool { return cfg.Routine[i].at < cfg.Routine[j].at })
+	return nil
+}
+
+// schoolOn reports whether "School day" / "Home day" is shown at all.
+func (cfg *Config) schoolOn() bool {
+	return len(cfg.School.Days) > 0
+}
+
+// schoolDay reports whether there is school on date: one of the school days,
+// not one the school is closed on, and not a day off (noSchool, keyed by
+// dayKey, comes from the calendar).
+func (cfg *Config) schoolDay(date time.Time, noSchool map[string]bool) bool {
+	key := dayKey(date)
+	return cfg.schoolDays[date.Weekday()] && !cfg.closedDays[key] && !noSchool[key]
+}
+
+func dayKey(t time.Time) string { return t.Format("2006-01-02") }
+
+// routineFor returns the routine for a day at school or at home, and which
+// step is under way at now: -1 before the first one.
+func (cfg *Config) routineFor(now time.Time, school bool) (steps []RoutineStep, cur int) {
+	minute := now.Hour()*60 + now.Minute()
+	cur = -1
+	for _, s := range cfg.Routine {
+		if (s.On == "school" && !school) || (s.On == "home" && school) {
+			continue
+		}
+		if s.at <= minute {
+			cur = len(steps)
+		}
+		steps = append(steps, s)
+	}
+	return steps, cur
 }
 
 func loadConfig(path string) (*Config, error) {
@@ -148,6 +266,9 @@ func loadConfig(path string) (*Config, error) {
 	}
 	if cfg.Power.LowBattery == 0 {
 		cfg.Power.LowBattery = 15
+	}
+	if err := cfg.loadSchedule(); err != nil {
+		return nil, err
 	}
 	return cfg, nil
 }
