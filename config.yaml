@@ -46,6 +46,7 @@ school:
   # without showing up under "coming up".  One day each, or a range such as
   # 2027-04-12..2027-04-16
   closed:
+    - 2026-12-25   # Christmas Day
     - 2027-01-01   # New Year's Day
     - 2027-01-18   # Martin Luther King Jr. Day
     - 2027-02-15   # Presidents' Day
