@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
@@ -78,6 +80,81 @@ func batteryLevel() string {
 		return fmt.Sprintf("%d%% (charging)", level)
 	}
 	return fmt.Sprintf("%d%%", level)
+}
+
+// powerSupplies is where the Kindle's kernel lists its battery and chargers.
+const powerSupplies = "/sys/class/power_supply"
+
+// externalPower reports whether the Kindle is on a charger (or cabled to a
+// computer), and what says so.  The battery does not matter then, so the
+// dashboard stays awake instead of sleeping between redraws: putting the
+// Kindle to sleep on a charger is where it has been seen to get stuck.
+func externalPower() (on bool, why string) {
+	if on, why := supplyOnline(powerSupplies); on {
+		return true, why
+	}
+	if _, charging, ok := readBattery(); ok && charging {
+		return true, "the battery is charging"
+	}
+	return false, ""
+}
+
+// supplyOnline looks through the kernel's power supplies in dir for a
+// charger or USB port that has power, or a battery that is charging or full
+// (a full battery reads "Discharging" once it is unplugged).
+func supplyOnline(dir string) (on bool, why string) {
+	for _, s := range readSupplies(dir) {
+		switch {
+		case strings.EqualFold(s.kind, "Battery"):
+			if s.status == "Charging" || s.status == "Full" {
+				return true, s.name + " is " + strings.ToLower(s.status)
+			}
+		case s.online == "1":
+			return true, s.name + " has power"
+		}
+	}
+	return false, ""
+}
+
+type supply struct{ name, kind, online, status string }
+
+func readSupplies(dir string) []supply {
+	entries, _ := os.ReadDir(dir)
+	var out []supply
+	for _, e := range entries {
+		read := func(name string) string {
+			data, _ := os.ReadFile(filepath.Join(dir, e.Name(), name))
+			return strings.TrimSpace(string(data))
+		}
+		out = append(out, supply{e.Name(), read("type"), read("online"), read("status")})
+	}
+	return out
+}
+
+// describeSupplies is the power supplies as one line for the log.
+func describeSupplies(dir string) string {
+	var parts []string
+	for _, s := range readSupplies(dir) {
+		parts = append(parts, fmt.Sprintf("%s (%s) online=%q status=%q", s.name, s.kind, s.online, s.status))
+	}
+	if len(parts) == 0 {
+		return "none listed"
+	}
+	return strings.Join(parts, "; ")
+}
+
+// kernelLogTail returns the last lines of the kernel's log, which says why
+// a sleep was refused.
+func kernelLogTail(lines int) []string {
+	out, err := exec.Command("dmesg").Output()
+	if err != nil {
+		return nil
+	}
+	all := strings.Split(strings.TrimSpace(string(out)), "\n")
+	if len(all) > lines {
+		all = all[len(all)-lines:]
+	}
+	return all
 }
 
 // setFrontlight sets the front light: 0 is off, up to 24 is brightest.

@@ -253,7 +253,9 @@ func (a *App) run(keys <-chan uint16, orient <-chan int, startOrient string) {
 	// Kindle sleeps, which would throw every comparison off.
 	now := func() time.Time { return time.Now().Round(0).In(cfg.loc) }
 	stayAwake := time.Duration(cfg.Power.StayAwakeSeconds) * time.Second
-	sleepOK := cfg.Power.Sleep && onKindle()
+	kindle := onKindle()
+	sleepOK := cfg.Power.Sleep && kindle
+	onCharger := false // as of the last time sleeping was considered
 	defer clearWakeAlarms()
 
 	// Following the Kindle as it turns.  fbink draws the way the Kindle's own
@@ -336,6 +338,9 @@ func (a *App) run(keys <-chan uint16, orient <-chan int, startOrient string) {
 
 	log.Printf("dashboard running; lock enabled=%v, sleep=%v, redraw every %d min",
 		cfg.Lock.Enabled, sleepOK, cfg.Display.ClockMinutes)
+	if kindle {
+		log.Printf("power: supplies: %s", describeSupplies(powerSupplies))
+	}
 	startFetch(now())
 	draw(true)
 	tick := nextTick(now(), cfg.Display.ClockMinutes)
@@ -362,6 +367,17 @@ func (a *App) run(keys <-chan uint16, orient <-chan int, startOrient string) {
 				noSleepUntil = now().Add(3 * time.Second)
 				continue
 			}
+			// On a charger the battery does not matter: stay awake, and
+			// redraw off a timer like any other program.
+			if plugged, why := externalPower(); plugged != onCharger {
+				if onCharger = plugged; plugged {
+					log.Printf("power: on a charger (%s); staying awake between redraws", why)
+				} else {
+					log.Printf("power: on battery; sleeping between redraws")
+				}
+			}
+		}
+		if sleepOK && !onCharger && !fetching && settle == nil && !t.Before(awakeUntil) && !t.Before(noSleepUntil) {
 			if a.disp.fbink == "" {
 				time.Sleep(time.Second) // eips cannot wait for the screen to finish
 			}
@@ -373,6 +389,9 @@ func (a *App) run(keys <-chan uint16, orient <-chan int, startOrient string) {
 				noSleepUntil = tick
 				if sleepFails++; sleepFails <= 5 {
 					log.Printf("sleep: %v", err)
+					for _, line := range kernelLogTail(12) {
+						log.Printf("sleep: kernel: %s", line)
+					}
 				}
 			case early:
 				// The power button (or the Kindle being turned) woke it:
@@ -401,11 +420,21 @@ func (a *App) run(keys <-chan uint16, orient <-chan int, startOrient string) {
 		if noSleepUntil.After(t) && noSleepUntil.Before(wake) {
 			wake = noSleepUntil
 		}
-		timer := time.NewTimer(wake.Sub(t))
+		// Short waits: Go's timers stand still while the Kindle sleeps, so
+		// should it fall asleep behind our back (the alarm below is for
+		// that), a long wait would end long after the redraw was due.
+		wait := min(wake.Sub(t), 15*time.Second)
+		if kindle {
+			keepWakeAlarm(tick)
+		}
+		timer := time.NewTimer(wait)
 
 		select {
 		case <-timer.C:
 			// Loop round: redraw if the tick is due, then perhaps sleep.
+			if lost := now().Sub(t) - wait; lost > 30*time.Second {
+				log.Printf("power: the Kindle slept on its own for about %v", lost.Round(time.Second))
+			}
 		case changed := <-fetchDone:
 			fetching = false
 			if changed {

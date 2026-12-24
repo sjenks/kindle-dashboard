@@ -100,6 +100,13 @@ the unlock sequence is always pressed on the same physical buttons.
   place of the forecast (or the routine) until the Kindle is plugged in.
 - If the weather or the calendars have not refreshed for three hours or more
   (the Wi-Fi is down, say), a small note at the bottom left says for how long.
+- On a charger the dashboard keeps updating: it stays awake instead of
+  sleeping between redraws, and goes back to sleeping once unplugged. The
+  log says which it is doing ("on a charger" / "on battery").
+- Charge it from a wall charger rather than a computer. Cabled to a computer
+  the Kindle offers itself as a USB drive, which takes the dashboard's files
+  away while it is running. If the screen is ever stuck on an old picture,
+  hold the power button for about 40 seconds to restart the Kindle.
 - With `orientation: auto`, the Kindle notices being turned only while it is
   awake. If the picture does not turn by the next redraw, press the power
   button.

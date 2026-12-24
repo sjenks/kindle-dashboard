@@ -15,3 +15,5 @@ func suspendUntil(t time.Time) (early bool, err error) {
 }
 
 func clearWakeAlarms() {}
+
+func keepWakeAlarm(t time.Time) {}

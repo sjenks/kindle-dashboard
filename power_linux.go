@@ -41,11 +41,34 @@ func clearWakeAlarms() {
 	}
 }
 
+// armWakeAlarm sets the real-time clocks to wake the Kindle secs from now,
+// and returns the ones that took it.
+func armWakeAlarm(secs int) (armed []string) {
+	for _, p := range wakeAlarms() {
+		os.WriteFile(p, []byte("0"), 0) // an alarm still set refuses a new one
+		if os.WriteFile(p, []byte(fmt.Sprintf("+%d", secs)), 0) == nil {
+			armed = append(armed, filepath.Base(filepath.Dir(p)))
+		}
+	}
+	return armed
+}
+
+// keepWakeAlarm is the safety net while the dashboard is awake: an alarm for
+// the next redraw at t, so that if anything else puts the Kindle to sleep
+// (its own power manager, or a sleep the kernel put off until later) it
+// wakes up again instead of showing the same picture for ever.
+func keepWakeAlarm(t time.Time) {
+	if secs := int(math.Ceil(time.Until(t.Round(0)).Seconds())); secs >= 2 {
+		armWakeAlarm(secs)
+	}
+}
+
 // suspendUntil puts the Kindle into its deep sleep (suspend to RAM) with an
 // alarm on the real-time clock to wake it at t.  The e-ink screen keeps the
 // last picture without power.  It returns once the Kindle is awake again;
 // early is true when something other than the alarm woke it (the power
-// button).
+// button).  The alarm is left set when the sleep fails or ends early: the
+// Kindle may yet fall asleep on its own, and must wake for the next redraw.
 func suspendUntil(t time.Time) (early bool, err error) {
 	secs := int(math.Ceil(time.Until(t.Round(0)).Seconds())) // not a moment early
 	if secs < 10 {
@@ -54,13 +77,7 @@ func suspendUntil(t time.Time) (early bool, err error) {
 
 	// Without an alarm, nothing but the power button would wake the Kindle,
 	// so sleep only if one was set.
-	var armed []string
-	for _, p := range wakeAlarms() {
-		os.WriteFile(p, []byte("0"), 0) // an alarm still set refuses a new one
-		if os.WriteFile(p, []byte(fmt.Sprintf("+%d", secs)), 0) == nil {
-			armed = append(armed, filepath.Base(filepath.Dir(p)))
-		}
-	}
+	armed := armWakeAlarm(secs)
 	if len(armed) == 0 {
 		return false, errors.New("could not set a wake-up alarm on any real-time clock")
 	}
@@ -68,7 +85,6 @@ func suspendUntil(t time.Time) (early bool, err error) {
 		log.Printf("sleep: wake-up alarm set on %s", strings.Join(armed, ", "))
 		rtcLogged = true
 	}
-	defer clearWakeAlarms()
 
 	f, err := os.OpenFile("/sys/power/state", os.O_WRONLY, 0)
 	if err != nil {

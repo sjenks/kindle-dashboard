@@ -535,3 +535,44 @@ func TestStaleNote(t *testing.T) {
 		}
 	}
 }
+
+func TestSupplyOnline(t *testing.T) {
+	// Each case is a set of files as the kernel lays them out:
+	// <supply>/<type|online|status>.
+	cases := []struct {
+		name  string
+		files map[string]string
+		want  bool
+	}{
+		{"nothing listed", nil, false},
+		{"on battery", map[string]string{
+			"ac/type": "Mains", "ac/online": "0\n",
+			"usb/type": "USB", "usb/online": "0\n",
+			"bat/type": "Battery", "bat/status": "Discharging\n"}, false},
+		{"wall charger", map[string]string{
+			"ac/type": "Mains", "ac/online": "1\n",
+			"bat/type": "Battery", "bat/status": "Charging\n"}, true},
+		{"usb port with power", map[string]string{
+			"usb/type": "USB", "usb/online": "1\n",
+			"bat/type": "Battery", "bat/status": "Not charging\n"}, true},
+		{"only the battery knows", map[string]string{
+			"bat/type": "Battery\n", "bat/status": "Charging\n"}, true},
+		{"full on the charger", map[string]string{
+			"bat/type": "Battery", "bat/status": "Full\n"}, true},
+		// A battery's own "online" says it is fitted, not that it is charging.
+		{"battery present", map[string]string{
+			"bat/type": "Battery", "bat/online": "1", "bat/status": "Discharging"}, false},
+	}
+	for _, c := range cases {
+		dir := t.TempDir()
+		for name, body := range c.files {
+			path := filepath.Join(dir, filepath.FromSlash(name))
+			os.MkdirAll(filepath.Dir(path), 0o755)
+			os.WriteFile(path, []byte(body), 0o644)
+		}
+		if got, why := supplyOnline(dir); got != c.want {
+			t.Errorf("%s: on external power = %v (%s), want %v; supplies: %s",
+				c.name, got, why, c.want, describeSupplies(dir))
+		}
+	}
+}
